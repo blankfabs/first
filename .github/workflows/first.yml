@@ -1,0 +1,84 @@
+name: Windows RDP via Bore
+
+on:
+  workflow_dispatch:
+
+jobs:
+  rdp:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Enable RDP
+        shell: powershell
+        run: |
+          Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name "fDenyTSConnections" -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" -Name "UserAuthentication" -Value 0
+          net user runneradmin "${{ secrets.RDP_PASSWORD }}"
+          Write-Output "RDP enabled"
+
+      - name: Enable Dark Mode
+        shell: powershell
+        run: |
+          $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+          Set-ItemProperty -Path $regPath -Name "AppsUseLightTheme" -Value 0 -Type Dword -Force
+          Set-ItemProperty -Path $regPath -Name "SystemUsesLightTheme" -Value 0 -Type Dword -Force
+          Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+          Start-Process explorer.exe
+          Start-Sleep -Seconds 3
+
+      - name: Start Bore Tunnel + Keep Alive
+        shell: powershell
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-x86_64-pc-windows-msvc.zip" -OutFile "$env:TEMP\bore.zip"
+          Expand-Archive "$env:TEMP\bore.zip" -DestinationPath "$env:TEMP\bore"
+          Add-MpPreference -ExclusionPath "$env:TEMP\bore"
+
+          $borePath = "$env:TEMP\bore\bore.exe"
+          $startTime = Get-Date
+          $maxRunTime = $startTime.AddMinutes(345)
+          $counter = 0
+
+          while ((Get-Date) -lt $maxRunTime) {
+            $counter++
+            Write-Output "--- Starting bore tunnel (attempt #$counter) ---"
+
+            $job = Start-Job -ScriptBlock {
+              param($exe)
+              & $exe local 3389 --to bore.pub 2>&1
+            } -ArgumentList $borePath
+
+            # Wait for port to appear
+            $found = $false
+            $wait = 0
+            while ($wait -lt 30) {
+              $output = Receive-Job $job
+              if ($output) {
+                Write-Output $output
+                if ("$output" -match "listening at bore\.pub:(\d+)") {
+                  $port = $Matches[1]
+                  Write-Output "==========================================="
+                  Write-Output "RDP HOST:  bore.pub:$port"
+                  Write-Output "USERNAME:  runneradmin"
+                  Write-Output "PASSWORD:  (your RDP_PASSWORD secret)"
+                  Write-Output "==========================================="
+                  $found = $true
+                }
+              }
+              Start-Sleep -Seconds 3
+              $wait += 3
+            }
+
+            # Keep monitoring until job dies then restart
+            while ($job.State -eq "Running") {
+              $elapsed = (Get-Date) - $startTime
+              Write-Output "Alive | Elapsed: $($elapsed.ToString('hh\:mm\:ss')) | Bore=Running"
+              Start-Sleep -Seconds 300
+              if ((Get-Date) -ge $maxRunTime) { break }
+            }
+
+            Write-Output "Bore stopped - restarting..."
+            Remove-Job $job -Force
+            Start-Sleep -Seconds 5
+          }
