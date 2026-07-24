@@ -40,32 +40,31 @@ jobs:
         shell: powershell
         run: |
           $borePath = "$env:TEMP\bore\bore.exe"
-          $logFile = "C:\bore_output.txt"
+          $stdOut = "C:\bore_out.txt"
+          $stdErr = "C:\bore_err.txt"
 
-          # Start bore writing output to a file, as a detached process
           Start-Process -FilePath $borePath `
             -ArgumentList "local 3389 --to bore.pub" `
-            -RedirectStandardOutput $logFile `
-            -RedirectStandardError $logFile `
+            -RedirectStandardOutput $stdOut `
+            -RedirectStandardError $stdErr `
             -NoNewWindow
 
-          # Wait for port to appear in log file
           $wait = 0
           while ($wait -lt 60) {
             Start-Sleep -Seconds 3
             $wait += 3
-            if (Test-Path $logFile) {
-              $content = Get-Content $logFile -Raw
-              Write-Host $content
-              if ("$content" -match "listening at bore\.pub:(\d+)") {
-                $port = $Matches[1]
-                Write-Host "==========================================="
-                Write-Host "RDP HOST:  bore.pub:$port"
-                Write-Host "USERNAME:  runneradmin"
-                Write-Host "PASSWORD:  (your RDP_PASSWORD secret)"
-                Write-Host "==========================================="
-                break
-              }
+            $content = ""
+            if (Test-Path $stdOut) { $content += Get-Content $stdOut -Raw }
+            if (Test-Path $stdErr) { $content += Get-Content $stdErr -Raw }
+            Write-Host $content
+            if ("$content" -match "listening at bore\.pub:(\d+)") {
+              $port = $Matches[1]
+              Write-Host "==========================================="
+              Write-Host "RDP HOST:  bore.pub:$port"
+              Write-Host "USERNAME:  runneradmin"
+              Write-Host "PASSWORD:  (your RDP_PASSWORD secret)"
+              Write-Host "==========================================="
+              break
             }
           }
 
@@ -73,7 +72,8 @@ jobs:
         shell: powershell
         run: |
           $borePath = "$env:TEMP\bore\bore.exe"
-          $logFile = "C:\bore_output.txt"
+          $stdOut = "C:\bore_out.txt"
+          $stdErr = "C:\bore_err.txt"
           $startTime = Get-Date
           $maxRunTime = $startTime.AddMinutes(345)
           $counter = 0
@@ -82,18 +82,20 @@ jobs:
             $counter++
             $elapsed = (Get-Date) - $startTime
 
-            # Check if bore process is still running
             $proc = Get-Process -Name "bore" -ErrorAction SilentlyContinue
             if (-not $proc) {
               Write-Host "Bore stopped - restarting..."
-              Clear-Content $logFile -ErrorAction SilentlyContinue
+              Clear-Content $stdOut -ErrorAction SilentlyContinue
+              Clear-Content $stdErr -ErrorAction SilentlyContinue
               Start-Process -FilePath $borePath `
                 -ArgumentList "local 3389 --to bore.pub" `
-                -RedirectStandardOutput $logFile `
-                -RedirectStandardError $logFile `
+                -RedirectStandardOutput $stdOut `
+                -RedirectStandardError $stdErr `
                 -NoNewWindow
               Start-Sleep -Seconds 10
-              $content = Get-Content $logFile -Raw
+              $content = ""
+              if (Test-Path $stdOut) { $content += Get-Content $stdOut -Raw }
+              if (Test-Path $stdErr) { $content += Get-Content $stdErr -Raw }
               if ("$content" -match "listening at bore\.pub:(\d+)") {
                 Write-Host "New RDP HOST: bore.pub:$($Matches[1])"
               }
