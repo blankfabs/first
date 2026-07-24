@@ -28,57 +28,78 @@ jobs:
           Start-Process explorer.exe
           Start-Sleep -Seconds 3
 
-      - name: Start Bore Tunnel + Keep Alive
+      - name: Download Bore
         shell: powershell
         run: |
           Invoke-WebRequest -Uri "https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-x86_64-pc-windows-msvc.zip" -OutFile "$env:TEMP\bore.zip"
           Expand-Archive "$env:TEMP\bore.zip" -DestinationPath "$env:TEMP\bore"
           Add-MpPreference -ExclusionPath "$env:TEMP\bore"
+          Write-Output "Bore downloaded"
 
+      - name: Start Bore Tunnel
+        shell: powershell
+        run: |
+          $borePath = "$env:TEMP\bore\bore.exe"
+
+          $job = Start-Job -ScriptBlock {
+            param($exe)
+            & $exe local 3389 --to bore.pub 2>&1
+          } -ArgumentList $borePath
+
+          $wait = 0
+          while ($wait -lt 60) {
+            $output = Receive-Job $job
+            if ($output) {
+              Write-Output $output
+              if ("$output" -match "listening at bore\.pub:(\d+)") {
+                $port = $Matches[1]
+                # Save port for next step
+                echo "BORE_PORT=$port" >> $env:GITHUB_ENV
+                Write-Output "==========================================="
+                Write-Output "RDP HOST:  bore.pub:$port"
+                Write-Output "USERNAME:  runneradmin"
+                Write-Output "PASSWORD:  (your RDP_PASSWORD secret)"
+                Write-Output "==========================================="
+                break
+              }
+            }
+            Start-Sleep -Seconds 3
+            $wait += 3
+          }
+
+      - name: Keep Alive (5h 45m)
+        shell: powershell
+        run: |
           $borePath = "$env:TEMP\bore\bore.exe"
           $startTime = Get-Date
           $maxRunTime = $startTime.AddMinutes(345)
           $counter = 0
 
+          # Start bore again since previous step's job doesn't carry over
+          $job = Start-Job -ScriptBlock {
+            param($exe)
+            & $exe local 3389 --to bore.pub 2>&1
+          } -ArgumentList $borePath
+
           while ((Get-Date) -lt $maxRunTime) {
             $counter++
-            Write-Output "--- Starting bore tunnel (attempt #$counter) ---"
+            $elapsed = (Get-Date) - $startTime
 
-            $job = Start-Job -ScriptBlock {
-              param($exe)
-              & $exe local 3389 --to bore.pub 2>&1
-            } -ArgumentList $borePath
-
-            # Wait for port to appear
-            $found = $false
-            $wait = 0
-            while ($wait -lt 30) {
+            # Check if bore is still running
+            if ($job.State -ne "Running") {
+              Write-Output "Bore stopped - restarting..."
+              Remove-Job $job -Force
+              $job = Start-Job -ScriptBlock {
+                param($exe)
+                & $exe local 3389 --to bore.pub 2>&1
+              } -ArgumentList $borePath
+              Start-Sleep -Seconds 10
               $output = Receive-Job $job
-              if ($output) {
-                Write-Output $output
-                if ("$output" -match "listening at bore\.pub:(\d+)") {
-                  $port = $Matches[1]
-                  Write-Output "==========================================="
-                  Write-Output "RDP HOST:  bore.pub:$port"
-                  Write-Output "USERNAME:  runneradmin"
-                  Write-Output "PASSWORD:  (your RDP_PASSWORD secret)"
-                  Write-Output "==========================================="
-                  $found = $true
-                }
+              if ("$output" -match "listening at bore\.pub:(\d+)") {
+                Write-Output "New RDP HOST: bore.pub:$($Matches[1])"
               }
-              Start-Sleep -Seconds 3
-              $wait += 3
             }
 
-            # Keep monitoring until job dies then restart
-            while ($job.State -eq "Running") {
-              $elapsed = (Get-Date) - $startTime
-              Write-Output "Alive | Elapsed: $($elapsed.ToString('hh\:mm\:ss')) | Bore=Running"
-              Start-Sleep -Seconds 300
-              if ((Get-Date) -ge $maxRunTime) { break }
-            }
-
-            Write-Output "Bore stopped - restarting..."
-            Remove-Job $job -Force
-            Start-Sleep -Seconds 5
+            Write-Output "Alive | Elapsed: $($elapsed.ToString('hh\:mm\:ss')) | Tick #$counter"
+            Start-Sleep -Seconds 300
           }
