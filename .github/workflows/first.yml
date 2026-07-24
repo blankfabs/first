@@ -36,50 +36,69 @@ jobs:
           Add-MpPreference -ExclusionPath "$env:TEMP\bore"
           Write-Host "Bore ready"
 
-      - name: Bore Tunnel + Keep Alive
+      - name: Start Bore Tunnel
         shell: powershell
         run: |
           $borePath = "$env:TEMP\bore\bore.exe"
-          $startTime = Get-Date
-          $maxRunTime = $startTime.AddMinutes(345)
-          $counter = 0
-          $portPrinted = $false
+          $logFile = "C:\bore_output.txt"
 
-          $job = Start-Job -ScriptBlock {
-            param($exe)
-            & $exe local 3389 --to bore.pub 2>&1
-          } -ArgumentList $borePath
+          # Start bore writing output to a file, as a detached process
+          Start-Process -FilePath $borePath `
+            -ArgumentList "local 3389 --to bore.pub" `
+            -RedirectStandardOutput $logFile `
+            -RedirectStandardError $logFile `
+            -NoNewWindow
 
-          while ((Get-Date) -lt $maxRunTime) {
-            # Always drain job output
-            $output = Receive-Job $job
-            foreach ($line in $output) {
-              Write-Host $line
-              if (-not $portPrinted -and "$line" -match "listening at bore\.pub:(\d+)") {
+          # Wait for port to appear in log file
+          $wait = 0
+          while ($wait -lt 60) {
+            Start-Sleep -Seconds 3
+            $wait += 3
+            if (Test-Path $logFile) {
+              $content = Get-Content $logFile -Raw
+              Write-Host $content
+              if ("$content" -match "listening at bore\.pub:(\d+)") {
                 $port = $Matches[1]
                 Write-Host "==========================================="
                 Write-Host "RDP HOST:  bore.pub:$port"
                 Write-Host "USERNAME:  runneradmin"
                 Write-Host "PASSWORD:  (your RDP_PASSWORD secret)"
                 Write-Host "==========================================="
-                [Console]::Out.Flush()
-                $portPrinted = $true
+                break
+              }
+            }
+          }
+
+      - name: Keep Alive (5h 45m)
+        shell: powershell
+        run: |
+          $borePath = "$env:TEMP\bore\bore.exe"
+          $logFile = "C:\bore_output.txt"
+          $startTime = Get-Date
+          $maxRunTime = $startTime.AddMinutes(345)
+          $counter = 0
+
+          while ((Get-Date) -lt $maxRunTime) {
+            $counter++
+            $elapsed = (Get-Date) - $startTime
+
+            # Check if bore process is still running
+            $proc = Get-Process -Name "bore" -ErrorAction SilentlyContinue
+            if (-not $proc) {
+              Write-Host "Bore stopped - restarting..."
+              Clear-Content $logFile -ErrorAction SilentlyContinue
+              Start-Process -FilePath $borePath `
+                -ArgumentList "local 3389 --to bore.pub" `
+                -RedirectStandardOutput $logFile `
+                -RedirectStandardError $logFile `
+                -NoNewWindow
+              Start-Sleep -Seconds 10
+              $content = Get-Content $logFile -Raw
+              if ("$content" -match "listening at bore\.pub:(\d+)") {
+                Write-Host "New RDP HOST: bore.pub:$($Matches[1])"
               }
             }
 
-            # Restart bore if it dies
-            if ($job.State -ne "Running") {
-              Write-Host "Bore stopped - restarting..."
-              Remove-Job $job -Force
-              $job = Start-Job -ScriptBlock {
-                param($exe)
-                & $exe local 3389 --to bore.pub 2>&1
-              } -ArgumentList $borePath
-              $portPrinted = $false
-            }
-
-            $counter++
-            $elapsed = (Get-Date) - $startTime
             Write-Host "Alive | Elapsed: $($elapsed.ToString('hh\:mm\:ss')) | Tick #$counter"
-            Start-Sleep -Seconds 10
+            Start-Sleep -Seconds 300
           }
