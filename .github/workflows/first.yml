@@ -32,48 +32,51 @@ jobs:
         shell: powershell
         run: |
           Invoke-WebRequest -Uri "https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-x86_64-pc-windows-msvc.zip" -OutFile "$env:TEMP\bore.zip"
-          Expand-Archive "$env:TEMP\bore.zip" -DestinationPath "$env:TEMP\bore"
-          Add-MpPreference -ExclusionPath "$env:TEMP\bore"
+          Expand-Archive "$env:TEMP\bore.zip" -DestinationPath "C:\bore"
+          Add-MpPreference -ExclusionPath "C:\bore"
           Write-Host "Bore ready"
 
-      - name: Start Bore Tunnel
+      - name: Start Bore Tunnel (Scheduled Task)
         shell: powershell
         run: |
-          $borePath = "$env:TEMP\bore\bore.exe"
-          $stdOut = "C:\bore_out.txt"
-          $stdErr = "C:\bore_err.txt"
+          $borePath = "C:\bore\bore.exe"
+          $logFile = "C:\bore_out.txt"
 
-          Start-Process -FilePath $borePath `
-            -ArgumentList "local 3389 --to bore.pub" `
-            -RedirectStandardOutput $stdOut `
-            -RedirectStandardError $stdErr `
-            -NoNewWindow
+          # Wrapper batch file so we can redirect output
+          $wrapper = "C:\bore\run_bore.bat"
+          "@echo off`r`n$borePath local 3389 --to bore.pub > $logFile 2>&1" | Out-File -Encoding ASCII $wrapper
 
+          # Register a scheduled task that runs independently of this step's process tree
+          $action = New-ScheduledTaskAction -Execute $wrapper
+          $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+          $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 6)
+          Register-ScheduledTask -TaskName "BoreTunnel" -Action $action -Principal $principal -Settings $settings -Force
+
+          Start-ScheduledTask -TaskName "BoreTunnel"
+
+          # Wait for port to appear in log
           $wait = 0
           while ($wait -lt 60) {
             Start-Sleep -Seconds 3
             $wait += 3
-            $content = ""
-            if (Test-Path $stdOut) { $content += Get-Content $stdOut -Raw }
-            if (Test-Path $stdErr) { $content += Get-Content $stdErr -Raw }
-            Write-Host $content
-            if ("$content" -match "listening at bore\.pub:(\d+)") {
-              $port = $Matches[1]
-              Write-Host "==========================================="
-              Write-Host "RDP HOST:  bore.pub:$port"
-              Write-Host "USERNAME:  runneradmin"
-              Write-Host "PASSWORD:  (your RDP_PASSWORD secret)"
-              Write-Host "==========================================="
-              break
+            if (Test-Path $logFile) {
+              $content = Get-Content $logFile -Raw
+              if ("$content" -match "listening at bore\.pub:(\d+)") {
+                $port = $Matches[1]
+                Write-Host "==========================================="
+                Write-Host "RDP HOST:  bore.pub:$port"
+                Write-Host "USERNAME:  runneradmin"
+                Write-Host "PASSWORD:  (your RDP_PASSWORD secret)"
+                Write-Host "==========================================="
+                break
+              }
             }
           }
 
       - name: Keep Alive (5h 45m)
         shell: powershell
         run: |
-          $borePath = "$env:TEMP\bore\bore.exe"
-          $stdOut = "C:\bore_out.txt"
-          $stdErr = "C:\bore_err.txt"
+          $logFile = "C:\bore_out.txt"
           $startTime = Get-Date
           $maxRunTime = $startTime.AddMinutes(345)
           $counter = 0
@@ -82,25 +85,20 @@ jobs:
             $counter++
             $elapsed = (Get-Date) - $startTime
 
-            $proc = Get-Process -Name "bore" -ErrorAction SilentlyContinue
-            if (-not $proc) {
-              Write-Host "Bore stopped - restarting..."
-              Clear-Content $stdOut -ErrorAction SilentlyContinue
-              Clear-Content $stdErr -ErrorAction SilentlyContinue
-              Start-Process -FilePath $borePath `
-                -ArgumentList "local 3389 --to bore.pub" `
-                -RedirectStandardOutput $stdOut `
-                -RedirectStandardError $stdErr `
-                -NoNewWindow
+            $task = Get-ScheduledTask -TaskName "BoreTunnel" -ErrorAction SilentlyContinue
+            $state = if ($task) { $task.State } else { "MISSING" }
+
+            if ($state -ne "Running") {
+              Write-Host "Bore task not running (state: $state) - restarting..."
+              Clear-Content $logFile -ErrorAction SilentlyContinue
+              Start-ScheduledTask -TaskName "BoreTunnel"
               Start-Sleep -Seconds 10
-              $content = ""
-              if (Test-Path $stdOut) { $content += Get-Content $stdOut -Raw }
-              if (Test-Path $stdErr) { $content += Get-Content $stdErr -Raw }
+              $content = Get-Content $logFile -Raw -ErrorAction SilentlyContinue
               if ("$content" -match "listening at bore\.pub:(\d+)") {
                 Write-Host "New RDP HOST: bore.pub:$($Matches[1])"
               }
             }
 
-            Write-Host "Alive | Elapsed: $($elapsed.ToString('hh\:mm\:ss')) | Tick #$counter"
+            Write-Host "Alive | Bore=$state | Elapsed: $($elapsed.ToString('hh\:mm\:ss')) | Tick #$counter"
             Start-Sleep -Seconds 300
           }
