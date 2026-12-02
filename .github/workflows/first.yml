@@ -31,22 +31,33 @@ jobs:
       - name: Pinggy Tunnel + Keep Alive
         shell: powershell
         run: |
+          # Connectivity check
+          $t = Test-NetConnection a.pinggy.io -Port 443
+          Write-Host "Pinggy reachable: $($t.TcpTestSucceeded)"
+
+          # Throwaway key so ssh never waits for a password prompt
+          $key = "$env:TEMP\pinggy_key"
+          if (Test-Path $key) { Remove-Item $key, "$key.pub" -Force }
+          ssh-keygen -t ed25519 -N '""' -f $key -q
+
           $startTime = Get-Date
           $maxRunTime = $startTime.AddMinutes(345)
           $attempt = 0
 
           while ((Get-Date) -lt $maxRunTime) {
             $attempt++
-            $out = "$env:TEMP\pinggy_out_$attempt.txt"
-            $err = "$env:TEMP\pinggy_err_$attempt.txt"
+            $out = "$env:TEMP\pg_out_$attempt.txt"
+            $err = "$env:TEMP\pg_err_$attempt.txt"
 
             Write-Host "--- Starting Pinggy tunnel (#$attempt) ---"
             $p = Start-Process -FilePath "ssh" -ArgumentList @(
               "-p", "443",
+              "-i", $key,
+              "-o", "IdentitiesOnly=yes",
+              "-o", "BatchMode=yes",
               "-o", "StrictHostKeyChecking=no",
               "-o", "UserKnownHostsFile=NUL",
               "-o", "ServerAliveInterval=30",
-              "-o", "ExitOnForwardFailure=yes",
               "-R0:127.0.0.1:3389",
               "tcp@a.pinggy.io"
             ) -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -PassThru
@@ -54,15 +65,15 @@ jobs:
             $tunnelStart = Get-Date
             $printed = $false
 
-            # Tunnels last 60 min on free plan: recycle at 58 min
             while (-not $p.HasExited -and
                    ((Get-Date) -lt $tunnelStart.AddMinutes(58)) -and
                    ((Get-Date) -lt $maxRunTime)) {
 
+              $text = ""
+              try { $text += (Get-Content $out -Raw -ErrorAction Stop) } catch {}
+              try { $text += (Get-Content $err -Raw -ErrorAction Stop) } catch {}
+
               if (-not $printed) {
-                $text = ""
-                if (Test-Path $out) { $text += (Get-Content $out -Raw) }
-                if (Test-Path $err) { $text += (Get-Content $err -Raw) }
                 if ("$text" -match "tcp://([a-zA-Z0-9\.\-]+):(\d+)") {
                   Write-Host "==========================================="
                   Write-Host "RDP HOST:  $($Matches[1]):$($Matches[2])"
@@ -72,16 +83,16 @@ jobs:
                   Write-Host "==========================================="
                   $printed = $true
                 }
+                elseif (((Get-Date) - $tunnelStart).TotalSeconds -gt 45) {
+                  Write-Host "No address after 45s. Raw output:"
+                  Write-Host $text
+                  break   # retry instead of waiting an hour
+                }
               }
               Start-Sleep -Seconds 5
             }
 
             if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-            if (-not $printed) {
-              Write-Host "No address received. Output was:"
-              if (Test-Path $out) { Get-Content $out }
-              if (Test-Path $err) { Get-Content $err }
-            }
             Write-Host "Tunnel ended - restarting..."
             Start-Sleep -Seconds 3
           }
