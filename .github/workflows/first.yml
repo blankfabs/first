@@ -56,7 +56,7 @@ jobs:
 
           # Wait for port to appear in log
           $wait = 0
-          while ($wait -lt 60) {
+          while ($wait -lt 300) {
             Start-Sleep -Seconds 3
             $wait += 3
             if (Test-Path $logFile) {
